@@ -1,7 +1,10 @@
 
 services:
 
-  # BASE DE DATOS
+  # ==========================================
+  # POSTGRESQL
+  # ==========================================
+
   db:
     image: postgres:16-alpine
     container_name: practica2-db
@@ -19,7 +22,10 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # BACKEND
+  # ==========================================
+  # BACKEND FASTAPI
+  # ==========================================
+
   backend:
     build: ./app/backend
     container_name: practica2-backend
@@ -28,9 +34,20 @@ services:
       APP_ENV: ${APP_ENV:-development}
       ERROR_RATE: ${ERROR_RATE:-0}
       LATENCY_MS: ${LATENCY_MS:-0}
+      OTEL_SERVICE_NAME: backend
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      OTEL_TRACES_SAMPLER: always_on
     depends_on:
       db:
         condition: service_healthy
+      jaeger:
+        condition: service_started
+    logging:
+      driver: json-file
     healthcheck:
       test:
         - CMD
@@ -42,7 +59,10 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # GATEWAY
+  # ==========================================
+  # GATEWAY FASTAPI
+  # ==========================================
+
   gateway:
     build: ./app/gateway
     container_name: practica2-gateway
@@ -50,9 +70,18 @@ services:
       - "8080:8000"
     environment:
       BACKEND_URL: http://backend:8000
+      OTEL_SERVICE_NAME: gateway
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      OTEL_TRACES_SAMPLER: always_on
     depends_on:
       backend:
         condition: service_healthy
+    logging:
+      driver: json-file
     healthcheck:
       test:
         - CMD
@@ -64,7 +93,10 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # ==========================================
   # PROMETHEUS
+  # ==========================================
+
   prometheus:
     image: prom/prometheus:v3.5.0
     container_name: practica2-prometheus
@@ -86,7 +118,10 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  # ==========================================
   # ALERTMANAGER
+  # ==========================================
+
   alertmanager:
     image: prom/alertmanager:v0.28.1
     container_name: practica2-alertmanager
@@ -103,7 +138,10 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # RECEPTOR DE ALERTAS
+  # ==========================================
+  # WEBHOOK DE ALERTAS
+  # ==========================================
+
   alert-webhook:
     build: ./alert-webhook
     container_name: practica2-alert-webhook
@@ -120,7 +158,10 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # NODE EXPORTER - COMPATIBLE CON DOCKER DESKTOP
+  # ==========================================
+  # NODE EXPORTER
+  # ==========================================
+
   node-exporter:
     image: prom/node-exporter:v1.9.1
     container_name: practica2-node-exporter
@@ -132,7 +173,10 @@ services:
       - "9100"
     restart: unless-stopped
 
+  # ==========================================
   # CADVISOR
+  # ==========================================
+
   cadvisor:
     image: ghcr.io/google/cadvisor:0.55.1
     container_name: practica2-cadvisor
@@ -146,7 +190,83 @@ services:
       - "8080"
     restart: unless-stopped
 
+  # ==========================================
+  # JAEGER V2 - TRAZAS
+  # ==========================================
+
+  jaeger:
+    image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
+    container_name: practica2-jaeger
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+      - "4318:4318"
+    restart: unless-stopped
+
+  # ==========================================
+  # LOKI - LOGS
+  # ==========================================
+
+  loki:
+    image: grafana/loki:3.7.0
+    container_name: practica2-loki
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/loki
+    command:
+      - -config.file=/etc/loki/loki-config.yml
+    restart: unless-stopped
+
+  # ==========================================
+  # FLUENT BIT - RECOGIDA DE LOGS
+  # ==========================================
+
+  fluent-bit:
+    image: fluent/fluent-bit:5.1.5
+    container_name: practica2-fluent-bit
+    volumes:
+      - ./fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      - ./fluent-bit/custom_parsers.conf:/fluent-bit/etc/custom_parsers.conf:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - fluentbit_state:/fluent-bit/state
+    depends_on:
+      loki:
+        condition: service_started
+    restart: unless-stopped
+
+  # ==========================================
+  # GRAFANA - VISUALIZACION
+  # ==========================================
+
+  grafana:
+    image: grafana/grafana:12.4.16
+    container_name: practica2-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Configura GRAFANA_ADMIN_PASSWORD en .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+      - loki
+      - jaeger
+    restart: unless-stopped
+
+# ==========================================
+# VOLUMENES PERSISTENTES
+# ==========================================
+
 volumes:
   postgres_data:
   prometheus_data:
   alertmanager_data:
+  loki_data:
+  grafana_data:
+  fluentbit_state:
